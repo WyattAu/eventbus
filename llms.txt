@@ -1,0 +1,14 @@
+# eventbus
+
+> . Part of the WyattAu estate: https://wyattsnotes.wyattau.com
+
+## Crates
+
+- [eventbus-kit](https://docs.rs/eventbus-kit): v?, 
+
+## Docs
+
+- [eventbus site](https://eventbus.wyattau.com/)
+- [Source](https://github.com/WyattAu/eventbus)
+- [Wyatt's Notes hub](https://wyattsnotes.wyattau.com/)
+- [Estate tools](https://tools.wyattau.com/)
