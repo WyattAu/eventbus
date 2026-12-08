@@ -1,10 +1,10 @@
 # eventbus
 
-> . Part of the WyattAu estate: https://wyattsnotes.wyattau.com
+> Async event bus for Rust — typed pub/sub with optional persistence, replay, and wildcard subscriptions. Part of the WyattAu estate: https://wyattsnotes.wyattau.com
 
 ## Crates
 
-- [eventbus-kit](https://docs.rs/eventbus-kit): v?, 
+- [eventbus-kit](https://docs.rs/eventbus-kit): v1.0.1, Async event bus for Rust — typed pub/sub with optional persistence, replay, and wildcard subscriptions
 
 ## Docs
 
