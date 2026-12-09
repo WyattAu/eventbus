@@ -9,7 +9,7 @@ use crate::backpressure::{DeliveryReport, Enqueue, OverflowPolicy, SubscriberSta
 use crate::envelope::{EventEnvelope, EventMetadata};
 use crate::error::Result;
 use crate::queue::{BoundedQueue, spawn_worker};
-use crate::subscription::Subscription;
+use crate::subscription::{Subscription, topic_matches};
 
 /// An async callback that handles events. Envelope is shared via `Arc` to avoid
 /// per-subscriber heap clones of the payload / metadata.
@@ -19,6 +19,23 @@ pub type EventCallback<T> =
 /// An async event bus supporting typed pub/sub with wildcard subscriptions.
 pub struct EventBus<T: Clone + Send + Sync + 'static> {
     subscriptions: DashMap<Uuid, SubscriptionEntry<T>>,
+    /// Exact (wildcard-free) topics mapped to their subscriber IDs, so publish
+    /// hits them directly instead of scanning every subscription.
+    exact_index: DashMap<Arc<str>, Vec<Uuid>>,
+    /// Wildcard patterns only: subscriber ID -> pattern. The per-publish
+    /// pattern matcher runs against this (typically small) set.
+    wildcard_index: DashMap<Uuid, Arc<str>>,
+}
+
+/// How an awaited subscriber's callback runs.
+#[derive(Clone)]
+enum AwaitedHandler<T: Clone + Send + Sync + 'static> {
+    /// Synchronous callback, run inline on the publishing task. Panic
+    /// isolation matches the spawned path (a panicking callback cannot take
+    /// down `publish`, whose spawned equivalent discarded the `JoinError`).
+    Sync(Arc<dyn Fn(Arc<EventEnvelope<T>>) + Send + Sync>),
+    /// Async callback, spawned as its own tokio task.
+    Async(EventCallback<T>),
 }
 
 /// How a subscriber receives envelopes.
@@ -29,7 +46,7 @@ pub struct EventBus<T: Clone + Send + Sync + 'static> {
 /// which decouples the two.
 #[derive(Clone)]
 enum Delivery<T: Clone + Send + Sync + 'static> {
-    Awaited(EventCallback<T>),
+    Awaited(AwaitedHandler<T>),
     Bounded(Arc<BoundedQueue<T>>),
 }
 
@@ -40,9 +57,12 @@ struct SubscriptionEntry<T: Clone + Send + Sync + 'static> {
 
 /// Fans an envelope out according to each subscriber's delivery mode.
 ///
-/// `Awaited` subscribers are spawned and awaited together, preserving the
-/// existing publish contract; `Bounded` subscribers are enqueued and never
-/// waited on. Returns the number of matching subscribers.
+/// `Awaited` subscribers are delivered before `publish` returns, preserving
+/// the existing publish contract: async callbacks are spawned and awaited
+/// together, sync callbacks run inline on the publishing task (no spawn
+/// overhead); `Bounded` subscribers are enqueued and never waited on. The
+/// `Bounded` queue, overflow policy, and stats are untouched by the inline
+/// sync path. Returns the number of matching subscribers.
 async fn dispatch<T: Clone + Send + Sync + 'static>(
     deliveries: Vec<Delivery<T>>,
     envelope: &Arc<EventEnvelope<T>>,
@@ -53,7 +73,14 @@ async fn dispatch<T: Clone + Send + Sync + 'static>(
 
     for delivery in deliveries {
         match delivery {
-            Delivery::Awaited(callback) => {
+            Delivery::Awaited(AwaitedHandler::Sync(callback)) => {
+                notified += 1;
+                let env = Arc::clone(envelope);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    callback(env);
+                }));
+            }
+            Delivery::Awaited(AwaitedHandler::Async(callback)) => {
                 notified += 1;
                 if sequential {
                     callback(Arc::clone(envelope)).await;
@@ -82,6 +109,8 @@ impl<T: Clone + Send + Sync + 'static> EventBus<T> {
     pub fn new() -> Self {
         Self {
             subscriptions: DashMap::new(),
+            exact_index: DashMap::new(),
+            wildcard_index: DashMap::new(),
         }
     }
 
@@ -175,11 +204,12 @@ impl<T: Clone + Send + Sync + 'static> EventBus<T> {
         let subscription = Subscription::new(topic_pattern);
         let sub_id = subscription.id;
 
+        self.index_insert(&subscription);
         self.subscriptions.insert(
             sub_id,
             SubscriptionEntry {
                 subscription: subscription.clone(),
-                delivery: Delivery::Awaited(Arc::new(callback)),
+                delivery: Delivery::Awaited(AwaitedHandler::Async(Arc::new(callback))),
             },
         );
 
@@ -188,7 +218,8 @@ impl<T: Clone + Send + Sync + 'static> EventBus<T> {
 
     /// Subscribes to a topic pattern with a synchronous callback.
     ///
-    /// The synchronous callback is wrapped in an async adapter.
+    /// The synchronous callback runs inline on the publishing task when an
+    /// event matches, with the same panic isolation as the spawned path.
     /// Returns a `Subscription` handle that can be used to unsubscribe.
     pub async fn subscribe_sync(
         &self,
@@ -198,18 +229,42 @@ impl<T: Clone + Send + Sync + 'static> EventBus<T> {
         let subscription = Subscription::new(topic_pattern);
         let sub_id = subscription.id;
 
+        self.index_insert(&subscription);
         self.subscriptions.insert(
             sub_id,
             SubscriptionEntry {
                 subscription: subscription.clone(),
-                delivery: Delivery::Awaited(Arc::new(move |env| {
-                    callback(env);
-                    Box::pin(async {})
-                })),
+                delivery: Delivery::Awaited(AwaitedHandler::Sync(Arc::new(callback))),
             },
         );
 
         subscription
+    }
+
+    /// Adds a subscription to the topic index.
+    fn index_insert(&self, subscription: &Subscription) {
+        if subscription.topic_pattern.contains('*') {
+            self.wildcard_index
+                .insert(subscription.id, Arc::clone(&subscription.topic_pattern));
+        } else {
+            self.exact_index
+                .entry(Arc::clone(&subscription.topic_pattern))
+                .or_default()
+                .push(subscription.id);
+        }
+    }
+
+    /// Removes a subscription from the topic index.
+    fn index_remove(&self, subscription: &Subscription) {
+        if subscription.topic_pattern.contains('*') {
+            self.wildcard_index.remove(&subscription.id);
+        } else if let Some(mut ids) = self.exact_index.get_mut(&subscription.topic_pattern) {
+            ids.retain(|id| *id != subscription.id);
+            if ids.is_empty() {
+                drop(ids);
+                self.exact_index.remove(&subscription.topic_pattern);
+            }
+        }
     }
 
     /// Unsubscribes by subscription ID.
@@ -217,6 +272,7 @@ impl<T: Clone + Send + Sync + 'static> EventBus<T> {
     /// Returns true if the subscription was found and removed.
     pub fn unsubscribe(&self, subscription_id: Uuid) -> bool {
         if let Some((_, mut entry)) = self.subscriptions.remove(&subscription_id) {
+            self.index_remove(&entry.subscription);
             entry.subscription.deactivate();
             if let Delivery::Bounded(queue) = &entry.delivery {
                 queue.close();
@@ -262,6 +318,7 @@ impl<T: Clone + Send + Sync + 'static> EventBus<T> {
         let stats = Arc::new(SubscriberStats::new());
         let queue = Arc::new(BoundedQueue::new(capacity, policy, Arc::clone(&stats)));
 
+        self.index_insert(&subscription);
         self.subscriptions.insert(
             subscription.id,
             SubscriptionEntry {
@@ -328,7 +385,17 @@ impl<T: Clone + Send + Sync + 'static> EventBus<T> {
                     Enqueue::DroppedOldest | Enqueue::DroppedNewest => report.dropped += 1,
                     Enqueue::Rejected => report.rejected += 1,
                 },
-                Delivery::Awaited(callback) => {
+                Delivery::Awaited(AwaitedHandler::Sync(callback)) => {
+                    // Must actually deliver: reporting a subscriber as
+                    // enqueued that never received the envelope would be a
+                    // silent drop wearing a success report.
+                    let env = Arc::clone(&envelope);
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                        callback(env);
+                    }));
+                    report.enqueued += 1;
+                }
+                Delivery::Awaited(AwaitedHandler::Async(callback)) => {
                     // Must actually deliver: reporting a subscriber as
                     // enqueued that never received the envelope would be a
                     // silent drop wearing a success report.
@@ -341,11 +408,30 @@ impl<T: Clone + Send + Sync + 'static> EventBus<T> {
     }
 
     fn matching_deliveries(&self, topic: &str) -> Vec<Delivery<T>> {
-        self.subscriptions
-            .iter()
-            .filter(|entry| entry.value().subscription.matches(topic))
-            .map(|entry| entry.value().delivery.clone())
-            .collect()
+        let mut matched = Vec::new();
+
+        // Exact topics hit the index directly; only wildcard subscriptions
+        // are pattern-matched against `topic`.
+        let exact_ids: Vec<Uuid> = self
+            .exact_index
+            .get(topic)
+            .map(|ids| ids.value().clone())
+            .unwrap_or_default();
+        for id in exact_ids {
+            if let Some(entry) = self.subscriptions.get(&id) {
+                matched.push(entry.value().delivery.clone());
+            }
+        }
+
+        for wildcard in self.wildcard_index.iter() {
+            if topic_matches(wildcard.value(), topic) {
+                if let Some(entry) = self.subscriptions.get(wildcard.key()) {
+                    matched.push(entry.value().delivery.clone());
+                }
+            }
+        }
+
+        matched
     }
 
     /// Returns the number of active subscriptions.
@@ -355,9 +441,12 @@ impl<T: Clone + Send + Sync + 'static> EventBus<T> {
 
     /// Returns true if any subscriber matches the given topic.
     pub fn has_subscribers_for(&self, topic: &str) -> bool {
-        self.subscriptions
+        if self.exact_index.contains_key(topic) {
+            return true;
+        }
+        self.wildcard_index
             .iter()
-            .any(|entry| entry.value().subscription.matches(topic))
+            .any(|wildcard| topic_matches(wildcard.value(), topic))
     }
 }
 
