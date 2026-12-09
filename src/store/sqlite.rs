@@ -7,8 +7,8 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use serde::de::DeserializeOwned;
 use async_trait::async_trait;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::envelope::EventEnvelope;
@@ -45,8 +45,8 @@ where
     /// # Errors
     /// Propagates `rusqlite` open/migration failures.
     pub fn new(path: impl AsRef<std::path::Path>) -> Result<Self> {
-        let inner =
-            SqliteStore::new(path).map_err(|e| EventBusError::Serialization(e.to_string().into()))?;
+        let inner = SqliteStore::new(path)
+            .map_err(|e| EventBusError::Serialization(e.to_string().into()))?;
         Ok(Self {
             inner: Arc::new(inner),
             marker: PhantomData,
@@ -58,8 +58,8 @@ where
     /// # Errors
     /// Propagates `rusqlite` initialization failures.
     pub fn in_memory() -> Result<Self> {
-        let inner =
-            SqliteStore::in_memory().map_err(|e| EventBusError::Serialization(e.to_string().into()))?;
+        let inner = SqliteStore::in_memory()
+            .map_err(|e| EventBusError::Serialization(e.to_string().into()))?;
         Ok(Self {
             inner: Arc::new(inner),
             marker: PhantomData,

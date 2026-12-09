@@ -1,7 +1,7 @@
 //! Round-trip test for the SQLite `EventStore` adapter.
 
-use typed_eventbus::{EventStore, SqliteEventStore};
 use serde::{Deserialize, Serialize};
+use typed_eventbus::{EventStore, SqliteEventStore};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Payload {
@@ -12,9 +12,12 @@ struct Payload {
 async fn append_and_replay_roundtrip() {
     #![allow(clippy::unwrap_used)]
     let store = SqliteEventStore::<Payload>::in_memory().unwrap();
-    let envelope = typed_eventbus::EventEnvelope::new("deploy.success", Payload {
-        message: "hello durable".to_string(),
-    });
+    let envelope = typed_eventbus::EventEnvelope::new(
+        "deploy.success",
+        Payload {
+            message: "hello durable".to_string(),
+        },
+    );
     store.append(&envelope).await.unwrap();
 
     let all = store.load_all().await.unwrap();
