@@ -105,6 +105,30 @@ impl SqliteStore {
     }
 
     /// Get the most recent event for a topic, if any.
+    /// Load every stored event with `timestamp_ms >= since_ms`.
+    ///
+    /// Unlike [`Self::get_events`] this has no topic filter, which the
+    /// `EventStore` adapter needs for wildcard/pattern replay.
+    pub fn get_all_events(&self, since_ms: u64) -> Result<Vec<PersistedEvent>, rusqlite::Error> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT id, topic, payload, timestamp_ms FROM events WHERE timestamp_ms >= ?1 ORDER BY timestamp_ms"
+        )?;
+        let rows = stmt.query_map(params![since_ms], |row| {
+            Ok(PersistedEvent {
+                id: row.get(0)?,
+                topic: row.get(1)?,
+                payload: row.get(2)?,
+                timestamp_ms: row.get(3)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+    }
+
+    /// Fetch the most recent event for `topic`, if any.
+    ///
+    /// # Errors
+    /// Propagates `rusqlite` query failures.
     pub fn get_latest(&self, topic: &str) -> Result<Option<PersistedEvent>, rusqlite::Error> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let result = conn.query_row(

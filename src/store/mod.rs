@@ -28,6 +28,10 @@ pub mod memory;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 
+/// SQLite-backed event store (requires the `sqlite` feature).
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
+
 pub use memory::InMemoryStore;
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresStore;

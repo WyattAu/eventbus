@@ -51,4 +51,6 @@ pub use persistent_bus::PersistentBus;
 #[cfg(feature = "postgres")]
 pub use store::PostgresStore;
 pub use store::{EventStore, InMemoryStore};
+#[cfg(feature = "sqlite")]
+pub use store::sqlite::SqliteEventStore;
 pub use subscription::{Subscription, topic_matches};
