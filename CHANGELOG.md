@@ -3,6 +3,15 @@
 All notable changes are documented here. Versions follow
 [semver](https://semver.org).
 
+## [Unreleased]
+
+### Policy
+
+- `SqliteEventStore` (feature-gated store backend) graduates to a minor
+  release when the first consumer composes it (CONSUMERS registration +
+  estate-integration test). Until then it stays feature-flagged with no
+  version bump: no speculative API surface (owner decision 2026-12-11).
+
 ## [1.0.0] - 2026-10-25
 
 ### Declared stable
