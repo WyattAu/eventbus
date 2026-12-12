@@ -1,4 +1,4 @@
-# AGENTS.md — eventbus
+# AGENTS.md: eventbus
 
 <!-- gen-agents-md v1 managed: begin (regenerate with scripts/gen-agents-md.py) -->
 Generated 2026-12-09 from engineering-standards/estate.yml.
@@ -10,7 +10,7 @@ Generated 2026-12-09 from engineering-standards/estate.yml.
 | area | data |
 | status | support |
 | crates.io | `eventbus-kit` |
-| site | https://eventbus.wyattau.com/ |
+| site | <https://eventbus.wyattau.com/> |
 | docs tier | k |
 
 **Canon**: validation ladder and invariants live in engineering-standards/
