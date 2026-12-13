@@ -27,4 +27,13 @@ Scope: Durable event bus; in-memory topic fan-out with optional Postgres/SQLite 
 | REQ-EB-900 | All fallible public APIs return typed errors; production `unwrap`/`expect` is denied or explicitly justified with an invariant comment | MUST |
 | REQ-EB-901 | Public items carry doc comments with runnable examples where practical | SHOULD |
 
+## IO lane
+
+Declared per the io-lanes contract (2026-12-13). Lanes: `native-only`,
+`io_uring`, `both` (IO behind a trait), `wasm` (pure logic, stdio, clock, fs).
+
+| Crate | Lane | Reason |
+|-------|------|--------|
+| eventbus-kit | both | Core bus is wasm-compatible (tokio is target-gated and uuid uses the `js` source on wasm); persistence IO sits behind the `EventStore` trait with Postgres/SQLite backends. |
+
 Reviewed: 2026-09-11
