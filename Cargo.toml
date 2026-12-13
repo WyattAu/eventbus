@@ -17,7 +17,7 @@ name = "typed_eventbus"
 path = "src/lib.rs"
 
 [dependencies]
-tokio = { version = "1", features = ["sync", "rt", "rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["sync", "rt", "macros"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"
@@ -59,3 +59,12 @@ expect_used = "warn"
 
 [package.metadata.layers]
 tier = "L1"
+
+# uuid v4 needs a randomness source on wasm32-unknown-unknown: the `js`
+# feature is the documented one (WASI uses getrandom natively).
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+uuid = { version = "1", features = ["js"] }
+
+# rt-multi-thread needs mio (no wasm support).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }
