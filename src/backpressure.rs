@@ -66,18 +66,43 @@ pub enum Enqueue {
     Rejected,
 }
 
+/// Pads a value to a full cache line so independently written atomics
+/// never share one. `64` is the estate cacheline on x86_64 and aarch64
+/// (CL-1). Local copy of the L0 `CachePadded<T>` shape because this crate
+/// has no metrics-kit dependency to import it from (CL-3); same shape as
+/// uring-kit's `Padded`.
+#[repr(align(64))]
+#[derive(Debug, Default)]
+struct Padded<T>(T);
+
+impl<T> std::ops::Deref for Padded<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 /// Counters for one bounded subscriber.
 ///
 /// A lagging subscriber used to be invisible: it simply made every publish
 /// slower. These numbers make it observable, which is the precondition for
 /// tuning capacity instead of guessing.
+///
+/// Every counter owns its cache line (CL-4). The independent writers:
+/// the publisher's `push` bumps `dropped`/`rejected` and stores
+/// `queue_depth`; the subscriber's worker task bumps `delivered`/
+/// `panicked` and also stores `queue_depth`. `delivered` and `panicked`
+/// share one writer thread, so their separation is not load-bearing
+/// (CL-9). Cost: 64 B per counter instead of 8 B, paid once per
+/// subscriber.
 #[derive(Debug, Default)]
 pub struct SubscriberStats {
-    delivered: AtomicU64,
-    dropped: AtomicU64,
-    rejected: AtomicU64,
-    panicked: AtomicU64,
-    queue_depth: AtomicU64,
+    delivered: Padded<AtomicU64>,
+    dropped: Padded<AtomicU64>,
+    rejected: Padded<AtomicU64>,
+    panicked: Padded<AtomicU64>,
+    queue_depth: Padded<AtomicU64>,
 }
 
 impl SubscriberStats {
@@ -164,5 +189,16 @@ impl DeliveryReport {
     #[must_use]
     pub fn is_lossless(&self) -> bool {
         self.dropped == 0 && self.rejected == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Padded;
+
+    /// CL-10: a padded cell spans at least one full estate cacheline.
+    #[test]
+    fn padded_cell_is_a_cacheline() {
+        assert!(std::mem::size_of::<Padded<u64>>() >= 64);
     }
 }
