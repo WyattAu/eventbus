@@ -5,6 +5,67 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
 
+/// Error configuring or reading SQLite connection pragmas.
+#[derive(Debug, thiserror::Error)]
+pub enum PragmaError {
+    /// The pragma name is not a bare lowercase SQLite identifier.
+    #[error("invalid pragma name {0:?}: expected [a-z_]+")]
+    InvalidName(String),
+    /// The pragma value contains characters that could extend the statement.
+    #[error("invalid value for pragma {name:?}: {value:?} (expected [A-Za-z0-9_-]+)")]
+    InvalidValue {
+        /// Pragma name.
+        name: String,
+        /// Rejected value.
+        value: String,
+    },
+    /// SQLite rejected the pragma statement or readback.
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+/// Validate a pragma name: bare SQLite identifier, `[a-z_]+`.
+fn validate_pragma_name(name: &str) -> Result<(), PragmaError> {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        Ok(())
+    } else {
+        Err(PragmaError::InvalidName(name.to_string()))
+    }
+}
+
+/// Validate a pragma value: `[A-Za-z0-9_-]+`, which covers every numeric,
+/// enum and boolean value SQLite pragmas take and cannot terminate the
+/// statement.
+fn validate_pragma_value(name: &str, value: &str) -> Result<(), PragmaError> {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Ok(())
+    } else {
+        Err(PragmaError::InvalidValue {
+            name: name.to_string(),
+            value: value.to_string(),
+        })
+    }
+}
+
+/// Apply `PRAGMA name = value` on `conn`.
+///
+/// Setting a pragma may or may not return a row (`journal_mode` and
+/// `busy_timeout` do, `synchronous` does not), so the statement is run
+/// through [`Connection::prepare`] and any result row is consumed;
+/// `execute_batch` would reject the row-returning ones.
+fn apply_pragma(conn: &Connection, name: &str, value: &str) -> Result<(), PragmaError> {
+    validate_pragma_name(name)?;
+    validate_pragma_value(name, value)?;
+    let mut stmt = conn.prepare(&format!("PRAGMA {name} = {value}"))?;
+    let mut rows = stmt.query([])?;
+    let _ = rows.next()?;
+    Ok(())
+}
+
 /// A persisted event stored in SQLite.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedEvent {
@@ -28,6 +89,35 @@ impl SqliteStore {
     /// Open or create a SQLite database at the given path.
     pub fn new(path: impl AsRef<Path>) -> Result<Self, rusqlite::Error> {
         let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    /// Open or create a SQLite database at the given path, applying the
+    /// connection `pragmas` (name, value pairs) in order before the schema
+    /// is initialized.
+    ///
+    /// Pragma names must match `[a-z_]+` and values `[A-Za-z0-9_-]+`;
+    /// anything else is rejected so a pragma can never inject SQL.
+    /// Per-connection settings (`synchronous`, `cache_size`, `mmap_size`,
+    /// `temp_store`, `busy_timeout`) affect only this store's connection;
+    /// `journal_mode` is stored in the database file and persists.
+    ///
+    /// # Errors
+    /// Returns [`PragmaError`] for an invalid pragma, a pragma SQLite
+    /// rejects, or a failed open/schema initialization.
+    pub fn open_with_pragmas(
+        path: impl AsRef<Path>,
+        pragmas: &[(&str, &str)],
+    ) -> Result<Self, PragmaError> {
+        let conn = Connection::open(path)?;
+        for (name, value) in pragmas {
+            apply_pragma(&conn, name, value)?;
+        }
+        Self::init(conn).map_err(PragmaError::from)
+    }
+
+    /// Initialize the schema and sequence counter on an open connection.
+    fn init(conn: Connection) -> Result<Self, rusqlite::Error> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY,
@@ -46,6 +136,30 @@ impl SqliteStore {
         Ok(Self {
             conn: Mutex::new(conn),
             next_id: std::sync::atomic::AtomicU64::new(max_id + 1),
+        })
+    }
+
+    /// Read back the current value of pragma `name` on this store's
+    /// connection.
+    ///
+    /// The value is rendered the way SQLite returns it: text verbatim
+    /// (e.g. `"wal"`), numbers as decimal strings (e.g. `synchronous` is
+    /// `"2"` for `FULL`, `temp_store` is `"2"` for `MEMORY`). Intended for
+    /// tests and diagnostics.
+    ///
+    /// # Errors
+    /// Returns [`PragmaError`] for an invalid name or a failed read.
+    pub fn pragma(&self, name: &str) -> Result<String, PragmaError> {
+        validate_pragma_name(name)?;
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let value: rusqlite::types::Value =
+            conn.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))?;
+        Ok(match value {
+            rusqlite::types::Value::Null => "null".to_string(),
+            rusqlite::types::Value::Integer(i) => i.to_string(),
+            rusqlite::types::Value::Real(f) => f.to_string(),
+            rusqlite::types::Value::Text(s) => s,
+            rusqlite::types::Value::Blob(b) => format!("<{} bytes>", b.len()),
         })
     }
 

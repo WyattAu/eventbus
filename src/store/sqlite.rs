@@ -53,6 +53,41 @@ where
         })
     }
 
+    /// Open or create the SQLite database at `path`, applying connection
+    /// `pragmas` (name, value pairs) in order before the store is used.
+    ///
+    /// Pragma names must match `[a-z_]+` and values `[A-Za-z0-9_-]+`;
+    /// anything else is rejected so a pragma can never inject SQL.
+    /// Per-connection settings (`synchronous`, `cache_size`, `mmap_size`,
+    /// `temp_store`, `busy_timeout`) affect only this store's connection;
+    /// `journal_mode` is stored in the database file and persists.
+    ///
+    /// # Errors
+    /// Returns [`EventBusError::Store`] when a pragma is invalid or
+    /// rejected, or the database cannot be opened.
+    pub fn open_with_pragmas(
+        path: impl AsRef<std::path::Path>,
+        pragmas: &[(&str, &str)],
+    ) -> Result<Self> {
+        let inner = SqliteStore::open_with_pragmas(path, pragmas)
+            .map_err(|e| EventBusError::Store(e.to_string().into()))?;
+        Ok(Self {
+            inner: Arc::new(inner),
+            marker: PhantomData,
+        })
+    }
+
+    /// Read back the current value of pragma `name` on this store's
+    /// connection (see [`SqliteStore::pragma`] for the rendering).
+    ///
+    /// # Errors
+    /// Returns [`EventBusError::Store`] for an invalid name or a failed read.
+    pub fn pragma(&self, name: &str) -> Result<String> {
+        self.inner
+            .pragma(name)
+            .map_err(|e| EventBusError::Store(e.to_string().into()))
+    }
+
     /// In-memory SQLite (handy for tests).
     ///
     /// # Errors

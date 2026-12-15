@@ -5,6 +5,15 @@ All notable changes are documented here. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- `SqliteEventStore::open_with_pragmas` applies validated connection
+  pragmas (`synchronous`, `cache_size`, `mmap_size`, `temp_store`,
+  `busy_timeout`, `journal_mode`, ...) at open, and
+  `SqliteEventStore::pragma` reads one back. Pragma names must match
+  `[a-z_]+` and values `[A-Za-z0-9_-]+`, so a pragma can never inject SQL.
+  `SqliteEventStore::new` keeps SQLite's defaults.
+
 ### Policy
 
 - `SqliteEventStore` (feature-gated store backend) graduates to a minor
