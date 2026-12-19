@@ -166,6 +166,50 @@ fn persisted_event_shape_is_stable() {
     );
 }
 
+#[test]
+fn legacy_database_gains_composite_index_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("legacy.db");
+
+    // A database written before the composite index existed.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE events (
+                id INTEGER PRIMARY KEY,
+                topic TEXT NOT NULL,
+                payload BLOB NOT NULL,
+                timestamp_ms INTEGER NOT NULL
+            );
+            CREATE INDEX idx_topic ON events(topic);
+            CREATE INDEX idx_timestamp ON events(timestamp_ms);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events (id, topic, payload, timestamp_ms) VALUES (1, 't', x'00', 1)",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Opening through the store migrates the schema in place.
+    let store = SqliteStore::new(&db).unwrap();
+    assert_eq!(store.get_events("t", 0).unwrap().len(), 1);
+
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let indexes: Vec<String> = conn
+        .prepare("PRAGMA index_list(events)")
+        .unwrap()
+        .query_map([], |row| row.get(1))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        indexes.iter().any(|name| name == "idx_topic_ts"),
+        "indexes: {indexes:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // At-least-once redelivery through PersistentBus
 // ---------------------------------------------------------------------------

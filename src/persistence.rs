@@ -79,6 +79,23 @@ pub struct PersistedEvent {
     pub timestamp_ms: u64,
 }
 
+/// Schema shared by file-backed and in-memory stores.
+///
+/// `idx_topic_ts` serves the topic-filtered reads: equality on the leading
+/// column plus an ordered range on the second (`get_events`), and the
+/// reverse scan for `get_latest`. `idx_timestamp` still serves the
+/// unfiltered replay scan and retention deletes. All statements are
+/// `IF NOT EXISTS`, so opening an older database migrates it in place.
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY,
+        topic TEXT NOT NULL,
+        payload BLOB NOT NULL,
+        timestamp_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_topic ON events(topic);
+    CREATE INDEX IF NOT EXISTS idx_timestamp ON events(timestamp_ms);
+    CREATE INDEX IF NOT EXISTS idx_topic_ts ON events(topic, timestamp_ms);";
+
 /// SQLite-backed event store for durable event persistence.
 pub struct SqliteStore {
     conn: Mutex<Connection>,
@@ -118,16 +135,7 @@ impl SqliteStore {
 
     /// Initialize the schema and sequence counter on an open connection.
     fn init(conn: Connection) -> Result<Self, rusqlite::Error> {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS events (
-                id INTEGER PRIMARY KEY,
-                topic TEXT NOT NULL,
-                payload BLOB NOT NULL,
-                timestamp_ms INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_topic ON events(topic);
-            CREATE INDEX IF NOT EXISTS idx_timestamp ON events(timestamp_ms);",
-        )?;
+        conn.execute_batch(SCHEMA)?;
         let max_id: u64 = conn
             .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |row| {
                 row.get(0)
@@ -166,14 +174,7 @@ impl SqliteStore {
     /// Create an in-memory SQLite store for testing.
     pub fn in_memory() -> Result<Self, rusqlite::Error> {
         let conn = Connection::open_in_memory()?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS events (
-                id INTEGER PRIMARY KEY,
-                topic TEXT NOT NULL,
-                payload BLOB NOT NULL,
-                timestamp_ms INTEGER NOT NULL
-            );",
-        )?;
+        conn.execute_batch(SCHEMA)?;
         Ok(Self {
             conn: Mutex::new(conn),
             next_id: std::sync::atomic::AtomicU64::new(1),
@@ -181,6 +182,9 @@ impl SqliteStore {
     }
 
     /// Store an event and return its assigned id.
+    ///
+    /// The INSERT is fetched from the connection's prepared-statement
+    /// cache, so repeated publishes do not recompile it.
     pub fn store(&self, topic: &str, payload: &[u8]) -> Result<u64, rusqlite::Error> {
         let id = self
             .next_id
@@ -190,10 +194,10 @@ impl SqliteStore {
             .unwrap_or_default()
             .as_millis() as u64;
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO events (id, topic, payload, timestamp_ms) VALUES (?1, ?2, ?3, ?4)",
-            params![id, topic, payload, now_ms],
-        )?;
+        )?
+        .execute(params![id, topic, payload, now_ms])?;
         Ok(id)
     }
 
@@ -204,7 +208,7 @@ impl SqliteStore {
         since_ms: u64,
     ) -> Result<Vec<PersistedEvent>, rusqlite::Error> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, topic, payload, timestamp_ms FROM events WHERE topic = ?1 AND timestamp_ms >= ?2 ORDER BY timestamp_ms"
         )?;
         let rows = stmt.query_map(params![topic, since_ms], |row| {
@@ -225,7 +229,7 @@ impl SqliteStore {
     /// `EventStore` adapter needs for wildcard/pattern replay.
     pub fn get_all_events(&self, since_ms: u64) -> Result<Vec<PersistedEvent>, rusqlite::Error> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, topic, payload, timestamp_ms FROM events WHERE timestamp_ms >= ?1 ORDER BY timestamp_ms"
         )?;
         let rows = stmt.query_map(params![since_ms], |row| {
@@ -245,16 +249,17 @@ impl SqliteStore {
     /// Propagates `rusqlite` query failures.
     pub fn get_latest(&self, topic: &str) -> Result<Option<PersistedEvent>, rusqlite::Error> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let result = conn.query_row(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, topic, payload, timestamp_ms FROM events WHERE topic = ?1 ORDER BY timestamp_ms DESC, id DESC LIMIT 1",
-            params![topic],
-            |row| Ok(PersistedEvent {
+        )?;
+        let result = stmt.query_row(params![topic], |row| {
+            Ok(PersistedEvent {
                 id: row.get(0)?,
                 topic: row.get(1)?,
                 payload: row.get(2)?,
                 timestamp_ms: row.get(3)?,
-            }),
-        );
+            })
+        });
         match result {
             Ok(event) => Ok(Some(event)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -265,10 +270,9 @@ impl SqliteStore {
     /// Delete events older than `before_ms`. Returns the number of deleted rows.
     pub fn cleanup(&self, before_ms: u64) -> Result<u64, rusqlite::Error> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let deleted = conn.execute(
-            "DELETE FROM events WHERE timestamp_ms < ?1",
-            params![before_ms],
-        )?;
+        let deleted = conn
+            .prepare_cached("DELETE FROM events WHERE timestamp_ms < ?1")?
+            .execute(params![before_ms])?;
         Ok(deleted as u64)
     }
 }
@@ -356,5 +360,30 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_has_composite_topic_timestamp_index() {
+        let store = SqliteStore::in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        let indexes: Vec<String> = conn
+            .prepare("PRAGMA index_list(events)")
+            .unwrap()
+            .query_map([], |row| row.get(1))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            indexes.iter().any(|name| name == "idx_topic_ts"),
+            "indexes: {indexes:?}"
+        );
+        let columns: Vec<String> = conn
+            .prepare("PRAGMA index_info(idx_topic_ts)")
+            .unwrap()
+            .query_map([], |row| row.get(2))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(columns, ["topic", "timestamp_ms"]);
     }
 }
