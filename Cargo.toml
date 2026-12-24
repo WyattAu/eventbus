@@ -68,3 +68,6 @@ uuid = { version = "1", features = ["js"] }
 # rt-multi-thread needs mio (no wasm support).
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[profile.test]
+overflow-checks = true
