@@ -1,4 +1,47 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.eventbus-kit]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+version = "1.0.0"
+
+[[audits.pin-project-lite]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+version = "0.2.19"
+
+[[audits.rustls]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+version = "0.23.49"
+
+[[audits.rustls-webpki]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+version = "0.103.17"
+
+[[audits.serde]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+version = "1.0.230"
+
+[[audits.serde_core]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+version = "1.0.230"
+
+[[audits.serde_derive]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+version = "1.0.230"
+
+[[audits.serde_json]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+version = "1.0.157"
+
+[[audits.tokio]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+version = "1.54.2"
