@@ -4,6 +4,9 @@
 [cargo-vet]
 version = "0.10"
 
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
 [policy.eventbus-kit]
 audit-as-crates-io = true
 
@@ -199,10 +202,6 @@ criteria = "safe-to-deploy"
 version = "0.3.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.fallible-streaming-iterator]]
-version = "0.1.9"
-criteria = "safe-to-deploy"
-
 [[exemptions.fastrand]]
 version = "2.5.0"
 criteria = "safe-to-run"
@@ -217,10 +216,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.foldhash]]
 version = "0.1.5"
-criteria = "safe-to-deploy"
-
-[[exemptions.form_urlencoded]]
-version = "1.2.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.futures-channel]]
@@ -279,16 +274,8 @@ criteria = "safe-to-deploy"
 version = "0.15.5"
 criteria = "safe-to-deploy"
 
-[[exemptions.hashbrown]]
-version = "0.17.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.hashlink]]
 version = "0.9.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.hashlink]]
-version = "0.10.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.heck]]
@@ -299,20 +286,12 @@ criteria = "safe-to-deploy"
 version = "0.5.3"
 criteria = "safe-to-run"
 
-[[exemptions.hex]]
-version = "0.4.3"
-criteria = "safe-to-deploy"
-
 [[exemptions.hkdf]]
 version = "0.12.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.hmac]]
 version = "0.12.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.home]]
-version = "0.5.11"
 criteria = "safe-to-deploy"
 
 [[exemptions.icu_collections]]
@@ -345,10 +324,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.idna]]
 version = "1.1.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.idna_adapter]]
-version = "1.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.indexmap]]
@@ -438,10 +413,6 @@ criteria = "safe-to-deploy"
 [[exemptions.once_cell]]
 version = "1.21.4"
 criteria = "safe-to-deploy"
-
-[[exemptions.oorandom]]
-version = "11.1.5"
-criteria = "safe-to-run"
 
 [[exemptions.parking]]
 version = "2.2.1"
@@ -703,10 +674,6 @@ criteria = "safe-to-deploy"
 version = "3.0.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.synstructure]]
-version = "0.13.2"
-criteria = "safe-to-deploy"
-
 [[exemptions.tempfile]]
 version = "3.27.0"
 criteria = "safe-to-run"
@@ -771,10 +738,6 @@ criteria = "safe-to-deploy"
 version = "1.0.24"
 criteria = "safe-to-deploy"
 
-[[exemptions.unicode-normalization]]
-version = "0.1.25"
-criteria = "safe-to-deploy"
-
 [[exemptions.unicode-properties]]
 version = "0.1.4"
 criteria = "safe-to-deploy"
@@ -785,10 +748,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.url]]
 version = "2.5.8"
-criteria = "safe-to-deploy"
-
-[[exemptions.utf8_iter]]
-version = "1.0.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.uuid]]
