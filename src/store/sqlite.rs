@@ -179,3 +179,71 @@ where
             .collect()
     }
 }
+
+impl<T> SqliteEventStore<T>
+where
+    T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
+{
+    /// Delete events with `timestamp_ms < before_ms`. Returns the number
+    /// of deleted rows.
+    ///
+    /// Retention primitive (SIGNAL-STANDARD SIG-9): the bus is a
+    /// delivery and replay surface, not the archive. The `idx_timestamp`
+    /// index exists for exactly this scan.
+    ///
+    /// # Errors
+    /// Propagates `rusqlite` deletion failures.
+    pub fn cleanup(&self, before_ms: u64) -> Result<u64> {
+        self.inner
+            .cleanup(before_ms)
+            .map_err(|e| EventBusError::Store(e.to_string().into()))
+    }
+}
+
+#[cfg(test)]
+mod sqlite_store_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use crate::envelope::EventMetadata;
+    use serde_json::json;
+
+    #[test]
+    fn cleanup_deletes_only_before_cutoff() {
+        let store = SqliteEventStore::<serde_json::Value>::in_memory().expect("store");
+        let now: i64 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis() as i64;
+        // NOTE: the sqlite store stamps rows with wall-clock time on
+        // append (envelope timestamps are routing metadata, not the row
+        // clock), so cutoff semantics are exercised with real-time
+        // boundaries: all rows are fresh at test time.
+        for i in 0..3 {
+            let env = EventEnvelope {
+                id: uuid::Uuid::new_v4(),
+                topic: std::sync::Arc::from("data.x.y"),
+                payload: json!({ "i": i }),
+                timestamp: now,
+                metadata: EventMetadata::new(),
+            };
+            tokio::runtime::Runtime::new()
+                .expect("rt")
+                .block_on(store.append(&env))
+                .expect("append");
+        }
+        // cutoff one minute in the past: fresh events survive
+        let pruned = store.cleanup((now - 60_000) as u64).expect("cleanup");
+        assert_eq!(pruned, 0, "fresh events must survive a past cutoff");
+        // cutoff one minute in the future: everything is expired
+        let pruned = store.cleanup((now + 60_000) as u64).expect("cleanup");
+        assert_eq!(pruned, 3);
+        let remaining = tokio::runtime::Runtime::new()
+            .expect("rt")
+            .block_on(store.load_all());
+        let remaining = remaining.expect("load");
+        assert!(remaining.is_empty());
+        // idempotent: pruning the same cutoff again deletes nothing
+        let pruned = store.cleanup((now + 60_000) as u64).expect("cleanup");
+        assert_eq!(pruned, 0);
+    }
+}
